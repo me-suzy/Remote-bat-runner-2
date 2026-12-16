@@ -7,6 +7,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 from datetime import datetime, time
 from pathlib import Path
 
@@ -327,7 +328,31 @@ def _confirmed_download_names(start_ts, end_ts):
     return names
 
 
-def _daily_pdf_count() -> int:
+_HASH_CACHE = {}
+_HASH_CACHE_MAX = 20000
+
+
+def _file_digest(p: Path, st):
+    """SHA-256 of a file, cached while its size and mtime stay unchanged."""
+    key = (str(p), st.st_size, int(st.st_mtime))
+    cached = _HASH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        digest = hashlib.sha256()
+        with p.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    value = digest.digest()
+    if len(_HASH_CACHE) >= _HASH_CACHE_MAX:
+        _HASH_CACHE.clear()
+    _HASH_CACHE[key] = value
+    return value
+
+
+def _compute_daily_pdf_count() -> int:
     """Count unique PDFs modified today during the configured morning window."""
     if SCAN_ROOT is None:
         return 0
@@ -349,17 +374,47 @@ def _daily_pdf_count() -> int:
                 continue
             # A file can temporarily exist in more than one workflow folder.
             # Match source name and content, even when copied timestamps differ.
-            try:
-                digest = hashlib.sha256()
-                with p.open("rb") as stream:
-                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                seen.add((p.name.lower(), digest.digest()))
-                disk_names.add(p.name.lower())
-            except OSError:
+            digest = _file_digest(p, st)
+            if digest is None:
                 continue
+            seen.add((p.name.lower(), digest))
+            disk_names.add(p.name.lower())
     recovered = _confirmed_download_names(start_ts, end_ts)
     return len(seen) + len(recovered - disk_names)
+
+
+_DAILY_COUNT_TTL = 300
+_DAILY_COUNT_LOCK = threading.Lock()
+_DAILY_COUNT_STATE = {"value": None, "computed_at": 0.0, "running": False}
+
+
+def _refresh_daily_pdf_count():
+    try:
+        value = _compute_daily_pdf_count()
+    except Exception:  # noqa: BLE001
+        logging.exception("daily PDF count failed")
+        value = None
+    with _DAILY_COUNT_LOCK:
+        if value is not None:
+            _DAILY_COUNT_STATE["value"] = value
+            _DAILY_COUNT_STATE["computed_at"] = datetime.now().timestamp()
+        _DAILY_COUNT_STATE["running"] = False
+
+
+def _daily_pdf_count():
+    """Last known count, returned immediately; the scan itself runs in the background.
+
+    Walking the download folders and hashing their PDFs can take minutes once the
+    day's files pile up, which is longer than ngrok will hold a request open.
+    """
+    now = datetime.now().timestamp()
+    with _DAILY_COUNT_LOCK:
+        value = _DAILY_COUNT_STATE["value"]
+        stale = now - _DAILY_COUNT_STATE["computed_at"] > _DAILY_COUNT_TTL
+        if stale and not _DAILY_COUNT_STATE["running"]:
+            _DAILY_COUNT_STATE["running"] = True
+            threading.Thread(target=_refresh_daily_pdf_count, daemon=True).start()
+    return "…" if value is None else value
 
 
 def _latest_folders(root: Path, limit: int):
