@@ -59,7 +59,7 @@ logging.getLogger("werkzeug").disabled = True
 
 @app.before_request
 def authenticate():
-    if request.path.startswith("/static/") or request.path == "/manifest.webmanifest":
+    if request.path.startswith("/static/") or request.path in ("/manifest.webmanifest", "/health"):
         return None
     key = request.args.get("k") or request.headers.get("X-Key")
     if key is not None:
@@ -164,6 +164,20 @@ def open_chatgpt():
 @app.route("/manifest.webmanifest")
 def manifest():
     return app.send_static_file("manifest.webmanifest")
+
+
+@app.route("/health")
+def health():
+    """Unauthenticated liveness probe the phone page can read cross-origin.
+
+    ngrok's own offline page carries no CORS header, so a browser fetch of this
+    route fails whenever the laptop is not actually serving. Returns no data
+    about the machine beyond the fact that the server is up.
+    """
+    response = jsonify(ok=True)
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 # -- Helpers ---------------------------------------------------------------
