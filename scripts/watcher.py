@@ -34,7 +34,9 @@ def log(msg: str) -> None:
 def load_config():
     """Topic on the first line, trigger secret on the second. Never committed."""
     try:
-        lines = [l.strip() for l in CONFIG_FILE.read_text(encoding="utf-8").splitlines()]
+        # utf-8-sig: PowerShell's Set-Content -Encoding UTF8 prepends a BOM, which
+        # would otherwise ride along inside the topic name and poison every request.
+        lines = [l.strip() for l in CONFIG_FILE.read_text(encoding="utf-8-sig").splitlines()]
     except OSError:
         log(f"FATAL: {CONFIG_FILE} is missing.")
         sys.exit(1)
