@@ -23,6 +23,7 @@ SECRET_FILE = BASE_DIR / "secret.txt"
 TOKEN_FILE = BASE_DIR / "ngrok_token.txt"
 URL_FILE = BASE_DIR / "current_url.txt"
 CHATGPT_SCRIPT = BASE_DIR / "scripts" / "open_chatgpt.ps1"
+CLAUDE_SCRIPT = BASE_DIR / "scripts" / "open_claude.ps1"
 
 
 def load_or_create_secret() -> str:
@@ -90,6 +91,7 @@ def index():
         title=config.APP_TITLE,
         files_enabled=SCAN_ROOT is not None,
         chatgpt_enabled=CHATGPT_SCRIPT.exists(),
+        claude_enabled=CLAUDE_SCRIPT.exists(),
     )
 
 
@@ -130,10 +132,10 @@ def chatgpt_page():
     return render_template("chatgpt.html")
 
 
-@app.route("/open-chatgpt", methods=["POST"])
-def open_chatgpt():
-    if not CHATGPT_SCRIPT.exists():
-        return jsonify(ok=False, error=f"Missing file: {CHATGPT_SCRIPT}"), 500
+def _launch_desktop_app(script, label):
+    """Run one of the scripts/open_*.ps1 launchers in the logged-in desktop session."""
+    if not script.exists():
+        return jsonify(ok=False, error=f"Missing file: {script}"), 500
     try:
         completed = subprocess.run(
             [
@@ -142,7 +144,7 @@ def open_chatgpt():
                 "-ExecutionPolicy",
                 "Bypass",
                 "-File",
-                str(CHATGPT_SCRIPT),
+                str(script),
             ],
             cwd=str(BASE_DIR),
             capture_output=True,
@@ -153,12 +155,27 @@ def open_chatgpt():
         if completed.returncode != 0:
             error = (completed.stderr or completed.stdout or "PowerShell failed").strip()
             return jsonify(ok=False, error=error), 500
-        message = (completed.stdout or "ChatGPT started on laptop").strip()
+        message = (completed.stdout or f"{label} started on laptop").strip()
         return jsonify(ok=True, message=message)
     except subprocess.TimeoutExpired:
-        return jsonify(ok=False, error="Timed out while starting ChatGPT"), 500
+        return jsonify(ok=False, error=f"Timed out while starting {label}"), 500
     except Exception as e:  # noqa: BLE001
         return jsonify(ok=False, error=str(e)), 500
+
+
+@app.route("/open-chatgpt", methods=["POST"])
+def open_chatgpt():
+    return _launch_desktop_app(CHATGPT_SCRIPT, "ChatGPT")
+
+
+@app.route("/claude")
+def claude_page():
+    return render_template("claude.html")
+
+
+@app.route("/open-claude", methods=["POST"])
+def open_claude():
+    return _launch_desktop_app(CLAUDE_SCRIPT, "Claude")
 
 
 @app.route("/manifest.webmanifest")
