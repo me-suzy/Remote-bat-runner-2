@@ -561,13 +561,35 @@ def _tunnel_serves_app() -> bool:
         return False
 
 
+def _kill_stray_agents() -> None:
+    """Stop agents pyngrok did not start.
+
+    ngrok.kill() only stops the one this process launched. An orphan left by an
+    earlier run keeps the reserved domain, and the next connect is refused with
+    ERR_NGROK_334 for as long as it lives.
+    """
+    if os.name != "nt":
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/IM", "ngrok.exe"],
+            capture_output=True,
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001
+        logging.exception("could not stop stray ngrok agents")
+
+
 def _rebuild_tunnel() -> bool:
     try:
         ngrok.kill()
     except Exception:  # noqa: BLE001
         logging.exception("could not stop the ngrok agent")
-    # A free account allows one session, and the old one has to lapse first.
-    _tunnel_tick.wait(15)
+    _kill_stray_agents()
+    # A free account allows one session, and the reserved domain stays claimed
+    # until the old one lapses - connecting sooner is refused outright.
+    _tunnel_tick.wait(60)
     try:
         start_tunnel()
         logging.warning("tunnel rebuilt: %s", _public_url)
