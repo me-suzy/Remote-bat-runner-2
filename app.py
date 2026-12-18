@@ -54,7 +54,10 @@ app.register_blueprint(remote)
 app.config['MAX_CONTENT_LENGTH'] = 32768
 
 app.secret_key = SECRET
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_SECURE=True)
+# Lax, not Strict: the phone page lives on github.io, and a Strict cookie is
+# withheld on a navigation that starts from another site - so the redirect
+# that follows key validation arrived without a session and was refused.
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True)
 # Query credentials must never reach the development access log.
 logging.getLogger("werkzeug").disabled = True
 
