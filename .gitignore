@@ -25,3 +25,7 @@ Thumbs.db
 # Imported delivery archives
 remote-bat-runner-update.zip
 remote-bat-runner-changes.patch
+
+# Watcher (topic + trigger secret, never commit)
+scripts/watcher_config.txt
+scripts/watcher.log
