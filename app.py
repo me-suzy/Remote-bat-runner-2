@@ -228,7 +228,7 @@ def health():
     HTML interstitial instead of this route, and that page fails the check just
     like a dead server would.
     """
-    response = jsonify(ok=True)
+    response = jsonify(ok=True, tunnel=dict(_tunnel_stats))
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = "ngrok-skip-browser-warning"
@@ -526,6 +526,7 @@ def start_tunnel() -> str:
     tunnel = ngrok.connect(config.PORT, **kwargs)
     url = tunnel.public_url.replace("http://", "https://")
     _public_url = url
+    _tunnel_stats["opened_at"] = _stamp()
     home = f"{url}/?k={SECRET}"
     files = f"{url}/files?k={SECRET}"
     chatgpt = f"{url}/chatgpt?k={SECRET}"
@@ -539,6 +540,20 @@ def start_tunnel() -> str:
 TUNNEL_CHECK_SECONDS = 120
 TUNNEL_FAILURES_BEFORE_REBUILD = 2
 _tunnel_tick = threading.Event()
+
+# Reported by /health so the tunnel's behaviour can be read from outside; a
+# server started by the scheduled task has nowhere to print.
+_tunnel_stats = {
+    "opened_at": None,
+    "checks_failed": 0,
+    "rebuilds": 0,
+    "last_rebuild_at": None,
+    "last_result": None,
+}
+
+
+def _stamp() -> str:
+    return datetime.now().strftime("%H:%M:%S")
 
 
 def _tunnel_serves_app() -> bool:
@@ -610,11 +625,19 @@ def _watch_tunnel() -> None:
     while not _tunnel_tick.wait(TUNNEL_CHECK_SECONDS):
         if _tunnel_serves_app():
             failures = 0
+            _tunnel_stats["checks_failed"] = 0
+            _tunnel_stats["last_result"] = "ok " + _stamp()
             continue
         failures += 1
+        _tunnel_stats["checks_failed"] = failures
+        _tunnel_stats["last_result"] = "unreachable " + _stamp()
         logging.warning("tunnel unreachable (%d in a row)", failures)
-        if failures >= TUNNEL_FAILURES_BEFORE_REBUILD and _rebuild_tunnel():
-            failures = 0
+        if failures >= TUNNEL_FAILURES_BEFORE_REBUILD:
+            _tunnel_stats["rebuilds"] += 1
+            _tunnel_stats["last_rebuild_at"] = _stamp()
+            if _rebuild_tunnel():
+                failures = 0
+                _tunnel_stats["checks_failed"] = 0
 
 
 if __name__ == "__main__":
