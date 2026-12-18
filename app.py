@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import urllib.request
 from datetime import datetime, time
 from pathlib import Path
 
@@ -513,13 +514,18 @@ def _latest_folders(root: Path, limit: int):
 
 # -- Tunnel ----------------------------------------------------------------
 
+_public_url = None
+
+
 def start_tunnel() -> str:
+    global _public_url
     conf.get_default().auth_token = load_ngrok_token()
     kwargs = {"proto": "http", "inspect": False}
     if config.NGROK_DOMAIN:
         kwargs["domain"] = config.NGROK_DOMAIN
     tunnel = ngrok.connect(config.PORT, **kwargs)
     url = tunnel.public_url.replace("http://", "https://")
+    _public_url = url
     home = f"{url}/?k={SECRET}"
     files = f"{url}/files?k={SECRET}"
     chatgpt = f"{url}/chatgpt?k={SECRET}"
@@ -529,6 +535,67 @@ def start_tunnel() -> str:
     return home
 
 
+
+TUNNEL_CHECK_SECONDS = 120
+TUNNEL_FAILURES_BEFORE_REBUILD = 2
+_tunnel_tick = threading.Event()
+
+
+def _tunnel_serves_app() -> bool:
+    """True when the public URL still reaches this process.
+
+    Asking ngrok whether it has a tunnel is not enough: the agent can hold the
+    domain while nothing behind it answers. Fetching our own /health over the
+    public address tests the whole path at once.
+    """
+    if not _public_url:
+        return False
+    probe = urllib.request.Request(
+        _public_url + "/health",
+        headers={"ngrok-skip-browser-warning": "1"},
+    )
+    try:
+        with urllib.request.urlopen(probe, timeout=20) as response:
+            return response.status == 200 and b'"ok"' in response.read(200)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rebuild_tunnel() -> bool:
+    try:
+        ngrok.kill()
+    except Exception:  # noqa: BLE001
+        logging.exception("could not stop the ngrok agent")
+    # A free account allows one session, and the old one has to lapse first.
+    _tunnel_tick.wait(15)
+    try:
+        start_tunnel()
+        logging.warning("tunnel rebuilt: %s", _public_url)
+        return True
+    except Exception:  # noqa: BLE001
+        logging.exception("could not rebuild the tunnel")
+        return False
+
+
+def _watch_tunnel() -> None:
+    """Rebuild the tunnel whenever the public address stops reaching us.
+
+    pyngrok opens it once at startup and never reopens it, so a dropped session
+    leaves a healthy server behind a dead address - the one failure that cannot
+    be repaired from away, because the phone can no longer talk to the laptop.
+    """
+    failures = 0
+    while not _tunnel_tick.wait(TUNNEL_CHECK_SECONDS):
+        if _tunnel_serves_app():
+            failures = 0
+            continue
+        failures += 1
+        logging.warning("tunnel unreachable (%d in a row)", failures)
+        if failures >= TUNNEL_FAILURES_BEFORE_REBUILD and _rebuild_tunnel():
+            failures = 0
+
+
 if __name__ == "__main__":
     start_tunnel()
+    threading.Thread(target=_watch_tunnel, daemon=True).start()
     app.run(host="127.0.0.1", port=config.PORT, debug=False, use_reloader=False)
