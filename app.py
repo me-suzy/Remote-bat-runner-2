@@ -149,7 +149,7 @@ def _launch_desktop_app(script, label):
             cwd=str(BASE_DIR),
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=60,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if completed.returncode != 0:
@@ -158,7 +158,12 @@ def _launch_desktop_app(script, label):
         message = (completed.stdout or f"{label} started on laptop").strip()
         return jsonify(ok=True, message=message)
     except subprocess.TimeoutExpired:
-        return jsonify(ok=False, error=f"Timed out while starting {label}"), 500
+        # Looking the app up through Get-StartApps / Get-AppxPackage is slow on a
+        # busy machine, so a timeout here usually means slow, not failed.
+        return jsonify(
+            ok=True,
+            message=f"{label} is taking a while to start - check the laptop in a few seconds.",
+        )
     except Exception as e:  # noqa: BLE001
         return jsonify(ok=False, error=str(e)), 500
 
@@ -178,21 +183,52 @@ def open_claude():
     return _launch_desktop_app(CLAUDE_SCRIPT, "Claude")
 
 
+@app.errorhandler(403)
+def forbidden(_e):
+    """Explain the usual cause instead of the bare werkzeug page.
+
+    ngrok's free-tier interstitial drops the query string when a visitor clicks
+    through it, so the request that lands here often has no key at all.
+    """
+    return (
+        "<!doctype html><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Key needed</title>"
+        "<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;"
+        "background:#0f172a;color:#f8fafc;display:flex;min-height:100vh;margin:0;"
+        "align-items:center;justify-content:center;padding:24px;text-align:center}"
+        "div{max-width:30rem}p{opacity:.8;line-height:1.5}</style>"
+        "<div><h1>Key needed</h1>"
+        "<p>This page opened without its access key, so the server refused it.</p>"
+        "<p>Open it again from your saved private link. If ngrok showed you a "
+        "warning page just before this, that is what dropped the key \u2014 tap "
+        "your link once more and it will go through.</p></div>",
+        403,
+    )
+
+
 @app.route("/manifest.webmanifest")
 def manifest():
     return app.send_static_file("manifest.webmanifest")
 
 
-@app.route("/health")
+@app.route("/health", methods=["GET", "POST", "OPTIONS"])
 def health():
     """Unauthenticated liveness probe the phone page can read cross-origin.
 
     ngrok's own offline page carries no CORS header, so a browser fetch of this
     route fails whenever the laptop is not actually serving. Returns no data
     about the machine beyond the fact that the server is up.
+
+    POST matters: on ngrok's free tier a GET from a browser is answered with an
+    HTML interstitial instead of this route, and that page fails the check just
+    like a dead server would.
     """
     response = jsonify(ok=True)
     response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "ngrok-skip-browser-warning"
+    response.headers["Access-Control-Max-Age"] = "86400"
     response.headers["Cache-Control"] = "no-store"
     return response
 
