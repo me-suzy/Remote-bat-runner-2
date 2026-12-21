@@ -29,3 +29,6 @@ remote-bat-runner-changes.patch
 # Watcher (topic + trigger secret, never commit)
 scripts/watcher_config.txt
 scripts/watcher.log
+
+# Local archives can include credentials.
+/*.zip
