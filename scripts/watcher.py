@@ -1,9 +1,12 @@
-"""Starts the runner when a trigger arrives via ntfy.sh.
+"""Starts the runner via signed mobile MQTT requests or the original ntfy link.
 
 Outbound-only long poll, so no port forwarding. Runs at logon, hidden, through
 the .vbs launcher in the Startup folder.
 """
+import hmac
+import threading
 import json
+import socket
 import subprocess
 import sys
 import time
@@ -18,7 +21,6 @@ URL_FILE = PROJECT_DIR / "current_url.txt"
 CONFIG_FILE = BASE_DIR / "watcher_config.txt"
 LOG_FILE = BASE_DIR / "watcher.log"
 
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def log(msg: str) -> None:
@@ -77,32 +79,65 @@ def server_reachable() -> bool:
         return False
 
 
-def stop_stale() -> None:
-    """Clear a half-dead server so the fresh one can take the port and domain."""
-    try:
-        subprocess.run(["taskkill", "/F", "/IM", "ngrok.exe"],
-                       capture_output=True, timeout=20, creationflags=NO_WINDOW)
-        subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
-             "Where-Object { $_.CommandLine -like '*app.py*' } | "
-             "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
-            capture_output=True, timeout=40, creationflags=NO_WINDOW)
-    except Exception:  # noqa: BLE001
-        log("Could not fully clear the previous server; starting anyway.")
+launch_lock = threading.Lock()
+last_start = None
 
 
-def launch_server() -> None:
-    if server_reachable():
-        log("Trigger received; the server already answers publicly. Nothing to do.")
+def launch_server():
+    global last_start
+    if not launch_lock.acquire(False):
         return
-    log("Trigger valid. Clearing anything stale...")
-    stop_stale()
-    # A free ngrok account allows one session; the old one has to lapse first.
-    time.sleep(20)
+    try:
+        if last_start is not None and time.monotonic() - last_start < 45:
+            return
+        # The runner has its own tunnel recovery. Never kill other Python apps.
+        try:
+            with socket.create_connection(("127.0.0.1", 5000), timeout=1):
+                log("Server port already occupied. Skipping duplicate launch.")
+                return
+        except OSError:
+            pass
+        start_console()
+        last_start = time.monotonic()
+    finally:
+        launch_lock.release()
+
+
+def listen_mobile(secret):
+    import paho.mqtt.client as mqtt
+    key = secret.encode()
+    channel = "runner/" + hmac.digest(key, b"channel", "sha256").hex()[:32]
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, transport="websockets")
+    client.tls_set()
+
+    def connected(client, userdata, flags, reason, properties):
+        if not reason.is_failure:
+            client.subscribe(channel, qos=1)
+
+    def received(client, userdata, msg):
+        if msg.retain or msg.topic != channel or len(msg.payload) != 75:
+            return
+        stamp, _, signature = msg.payload.partition(b".")
+        if not stamp.isdigit() or abs(time.time() - int(stamp)) > 20:
+            return
+        expected = hmac.digest(key, b"start:" + stamp, "sha256").hex().encode()
+        if hmac.compare_digest(signature, expected):
+            try:
+                launch_server()
+            except OSError as exc:
+                log(f"Launch failed: {exc}")
+
+    client.on_connect = connected
+    client.on_message = received
+    client.on_subscribe = lambda *args: log("Mobile subscription active.")
+    client.connect_async("broker.hivemq.com", 8884, 45)
+    client.loop_forever(retry_first_connection=True)
+
+
+def start_console():
     log(f"Starting {START_BAT}")
     subprocess.Popen(
-        ["cmd.exe", "/c", "start", "", str(START_BAT)],
+        ["cmd.exe", "/d", "/c", "start.bat"],
         cwd=str(PROJECT_DIR),
         shell=False,
         creationflags=subprocess.CREATE_NEW_CONSOLE,
@@ -115,6 +150,7 @@ def main() -> None:
         log(f"FATAL: {START_BAT} not found.")
         sys.exit(1)
     log(f"Watcher started. Topic {topic}, server {PROJECT_DIR}")
+    threading.Thread(target=listen_mobile, args=(secret,), daemon=True).start()
     since = str(int(time.time()))
     while True:
         try:
