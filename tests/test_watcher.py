@@ -23,12 +23,17 @@ def test_mobile_signature_and_expiry():
             deliver(b"1800000000", retained=True)
             launch.assert_not_called()
             deliver(b"1800000000")
+            deliver(b"1800000000")
             launch.assert_called_once()
 
 
 def test_single_console():
-    with patch.object(watcher, "last_start", None), patch.object(watcher, "start_console") as start:
+    with patch.object(watcher, "console", None), patch.object(watcher, "last_start", None), patch.object(watcher, "start_console") as start:
         with patch("socket.create_connection", side_effect=ConnectionRefusedError):
+            start.return_value.poll.return_value = None
             watcher.launch_server()
             watcher.launch_server()
             start.assert_called_once()
+            start.return_value.poll.return_value = 0
+            watcher.launch_server()
+            assert start.call_count == 2

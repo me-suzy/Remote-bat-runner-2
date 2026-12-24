@@ -81,14 +81,17 @@ def server_reachable() -> bool:
 
 launch_lock = threading.Lock()
 last_start = None
+console = None
 
 
 def launch_server():
-    global last_start
+    global last_start, console
     if not launch_lock.acquire(False):
         return
     try:
-        if last_start is not None and time.monotonic() - last_start < 45:
+        if (console is not None and console.poll() is None and
+                last_start is not None and time.monotonic() - last_start < 45):
+            log("Console still starting; duplicate ignored.")
             return
         # The runner has its own tunnel recovery. Never kill other Python apps.
         try:
@@ -97,7 +100,7 @@ def launch_server():
                 return
         except OSError:
             pass
-        start_console()
+        console = start_console()
         last_start = time.monotonic()
     finally:
         launch_lock.release()
@@ -114,6 +117,8 @@ def listen_mobile(secret):
         if not reason.is_failure:
             client.subscribe(channel, qos=1)
 
+    seen = set()
+
     def received(client, userdata, msg):
         if msg.retain or msg.topic != channel or len(msg.payload) != 75:
             return
@@ -122,6 +127,10 @@ def listen_mobile(secret):
             return
         expected = hmac.digest(key, b"start:" + stamp, "sha256").hex().encode()
         if hmac.compare_digest(signature, expected):
+            seen.difference_update([t for t in seen if t < time.time() - 20])
+            if int(stamp) in seen:
+                return
+            seen.add(int(stamp))
             try:
                 launch_server()
             except OSError as exc:
@@ -136,7 +145,7 @@ def listen_mobile(secret):
 
 def start_console():
     log(f"Starting {START_BAT}")
-    subprocess.Popen(
+    return subprocess.Popen(
         ["cmd.exe", "/d", "/c", "start.bat"],
         cwd=str(PROJECT_DIR),
         shell=False,
